@@ -1,0 +1,17 @@
+{
+  "name": "simq",
+  "description": "Queue iOS builds and share a pool of simulators across many agents, so parallel agents do not slow down the Mac.",
+  "version": "0.1.0",
+  "author": {
+    "name": "luiseel"
+  },
+  "keywords": [
+    "ios",
+    "xcode",
+    "xcodebuild",
+    "simulator",
+    "agents",
+    "queue"
+  ],
+  "license": "MIT"
+}

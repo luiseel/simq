@@ -1,0 +1,14 @@
+{
+  "name": "simq",
+  "description": "simq: a build queue and simulator pool for agents that work on iOS apps.",
+  "owner": {
+    "name": "luiseel"
+  },
+  "plugins": [
+    {
+      "name": "simq",
+      "source": "./",
+      "description": "Queue iOS builds and share a pool of simulators across many agents."
+    }
+  ]
+}
