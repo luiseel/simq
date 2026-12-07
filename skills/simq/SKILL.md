@@ -52,6 +52,7 @@ Shell variables do not always last between your commands. If `$UDID` is empty, r
 ## Details
 
 - Your agent name is `$SIMQ_AGENT`, or the git root of the current folder. Run all simq commands from your project folder, so the name stays the same.
+- If other agents work in the same folder (not in their own git worktree), you share one name and one simulator. Then prefix every simq command with a name of your own, for example `SIMQ_AGENT=agent-2 simq sim acquire`. simq prints a warning when it sees a shared name.
 - A simulator lease expires after 30 minutes without a build. Each `simq run` extends it. After it expires, another agent can take the simulator.
 - Exit code `3` means simq timed out while it waited (only with `--timeout`).
 - If simq says it is not set up, tell the user. Do not run `simq init` or `simq destroy` yourself.

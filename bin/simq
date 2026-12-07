@@ -142,6 +142,13 @@ def prune(s):
             sim["holder"], sim["expires"] = None, 0
 
 
+def warn_if_shared(s, agent, me):
+    others = [e for e in s["running"] + s["waiting"] if e["agent"] == agent and e["pid"] != me]
+    if others:
+        log(f"warning: another simq process uses the agent name '{short(agent)}'. "
+            "If several agents share this folder, give each one its own SIMQ_AGENT.")
+
+
 def wait_turn(kind, take, timeout):
     me, agent, start, told = os.getpid(), agent_id(), time.time(), False
     while True:
@@ -250,6 +257,12 @@ def pick_runtime_and_device(runtime_arg, device_arg):
 def cmd_sim_acquire(args):
     agent = agent_id()
 
+    me = os.getpid()
+    with locked_state() as s:
+        require(s)
+        prune(s)
+        warn_if_shared(s, agent, me)
+
     def take(s, pos):
         mine = held_sim(s, agent)
         if mine:
@@ -308,6 +321,7 @@ def cmd_run(args):
     def take(s, pos):
         if pos >= s["builds"] - len(s["running"]):
             return None
+        warn_if_shared(s, agent, me)
         sim = held_sim(s, agent)
         cmd = adjust(args.command, sim["udid"] if sim else None)
         s["running"].append({"pid": me, "child": 0, "agent": agent, "cmd": shlex.join(cmd), "since": time.time()})
