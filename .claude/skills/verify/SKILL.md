@@ -6,7 +6,7 @@ description: How to verify simq end to end with a real xcodebuild test on a pool
 # Verify simq
 
 Always isolate state: `export SIMQ_HOME=<scratch>/simq-verify`. Never touch `~/.simq`.
-The tool is `bin/simq`. To check the plugin, run `claude -p "<prompt>" --plugin-dir <repo> --allowedTools Bash` (the prompt must come before `--allowedTools`) and ask it to run `command -v simq`.
+The tool is `skills/simq/bin/simq` (`bin/simq` is a wrapper for the plugin). To check the plugin, run `claude -p "<prompt>" --plugin-dir <repo> --allowedTools Bash` (the prompt must come before `--allowedTools`) and ask it to run `command -v simq`.
 
 1. Make a tiny Swift package in scratch (`platforms: [.iOS(.v17)]`, one target, one XCTest), then `git init` it so the agent name is its root.
    Do not name the function `add`: XCTestCase has an `add` method, so the test does not compile.
