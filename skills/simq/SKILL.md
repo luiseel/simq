@@ -10,7 +10,7 @@ Many agents share this computer. `simq` limits how many builds run at the same t
 ## Setup (check once per session)
 
 1. Run `command -v simq`. If it prints nothing, simq is not on the `PATH`. The CLI is in this skill's folder: `<this skill's folder>/bin/simq`.
-   - Ask the user to link it one time: `ln -s "<this skill's folder>/bin/simq" ~/.local/bin/simq` (any folder on the `PATH` works).
+   - Ask the user to link it one time: `mkdir -p ~/.local/bin && ln -sf "<this skill's folder>/bin/simq" ~/.local/bin/simq`. If `~/.local/bin` is not on the `PATH` (`echo $PATH`), use a folder that is, or add `export PATH="$HOME/.local/bin:$PATH"` to the shell profile.
    - Until then, run it by its full path, in place of `simq` in every command below.
    - If it says "permission denied", run `chmod +x "<this skill's folder>/bin/simq"`, or run it as `python3 "<this skill's folder>/bin/simq"`.
 2. Run `simq status`. If it says simq is not set up, ask the user if you can run `simq init` (2 build slots and 3 simulators, which are created on this computer). Run it only when the user agrees.

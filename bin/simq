@@ -1,2 +1,7 @@
 #!/bin/sh
-exec "$(dirname "$0")/../skills/simq/bin/simq" "$@"
+p=$0
+while [ -L "$p" ]; do
+  t=$(readlink "$p")
+  case $t in /*) p=$t ;; *) p=$(dirname "$p")/$t ;; esac
+done
+exec "$(dirname "$p")/../skills/simq/bin/simq" "$@"
