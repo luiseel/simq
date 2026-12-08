@@ -126,6 +126,33 @@ def delete_sim(sim):
     return False
 
 
+def idle_minutes(s):
+    return s.get("idle_minutes", 0)
+
+
+def idle_text(s):
+    idle = idle_minutes(s)
+    return "kept booted" if idle is None else "shut down on release" if idle == 0 else f"shut down {idle}m after release"
+
+
+def check_later(seconds):
+    subprocess.Popen(["sh", "-c", 'sleep "$0"; exec "$1" "$2" status', str(int(seconds) + 1), sys.executable,
+                      os.path.abspath(__file__)], start_new_session=True,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def free_sim(s, sim):
+    sim["holder"], sim["expires"] = None, 0
+    idle = idle_minutes(s)
+    if idle == 0:
+        simctl("shutdown", sim["udid"], check=False)
+        sim.pop("released_at", None)
+        return
+    sim["released_at"] = time.time()
+    if idle is not None:
+        check_later(idle * 60)
+
+
 def prune(s):
     now = time.time()
     s["running"] = [r for r in s["running"] if alive(r["pid"]) or alive(r.get("child"))]
@@ -138,8 +165,13 @@ def prune(s):
             sim["expires"] = max(sim["expires"], now + s["lease_minutes"] * 60)
         elif sim["expires"] < now:
             log(f"lease of {sim['name']} by {short(sim['holder'])} expired")
+            free_sim(s, sim)
+    idle = idle_minutes(s)
+    for sim in s["sims"]:
+        if not sim["holder"] and sim.get("released_at") and idle is not None \
+                and now - sim["released_at"] >= idle * 60:
             simctl("shutdown", sim["udid"], check=False)
-            sim["holder"], sim["expires"] = None, 0
+            del sim["released_at"]
 
 
 def warn_if_shared(s, agent, me):
@@ -202,6 +234,8 @@ def cmd_init(args):
             s["builds"] = args.builds
         if args.lease is not None:
             s["lease_minutes"] = args.lease
+        if args.idle_shutdown is not None:
+            s["idle_minutes"] = None if args.idle_shutdown == "never" else int(args.idle_shutdown)
         target = args.sims if args.sims is not None else (len(s["sims"]) or 3)
         if len(s["sims"]) < target:
             runtime, device = pick_runtime_and_device(args.runtime, args.device)
@@ -268,16 +302,20 @@ def cmd_sim_acquire(args):
         if mine:
             renew(s, agent)
             return dict(mine, again=True)
-        free = [sim for sim in s["sims"] if not sim["holder"]]
+        free = sorted((sim for sim in s["sims"] if not sim["holder"]), key=lambda x: not x.get("released_at"))
         if pos < len(free):
-            free[0]["holder"] = agent
+            sim = free[0]
+            warm = sim.pop("released_at", None) is not None
+            sim["holder"] = agent
             renew(s, agent)
-            return dict(free[0])
+            return dict(sim, warm=warm)
         return None
 
     sim, _ = wait_turn("simulator", take, args.timeout)
     if sim.get("again"):
         log(f"you already hold {sim['name']}")
+    elif sim.get("warm"):
+        log(f"you hold {sim['name']}. It is still booted.")
     else:
         log(f"you hold {sim['name']}. Booting it.")
     out = simctl("bootstatus", sim["udid"], "-b", check=False)
@@ -301,9 +339,9 @@ def cmd_sim_release(args):
             if not sim:
                 log("you hold no simulator")
                 return
-        simctl("shutdown", sim["udid"], check=False)
-        sim["holder"], sim["expires"] = None, 0
-    log(f"released {sim['name']}")
+        free_sim(s, sim)
+        note = "" if idle_minutes(s) == 0 else f" ({idle_text(s)})"
+    log(f"released {sim['name']}{note}")
 
 
 def signal_group(pgid, sig):
@@ -374,9 +412,13 @@ def cmd_status(args):
     for r in snap["running"]:
         print(f"  {dur(now - r['since']):>7}  {short(r['agent'])}  {r['cmd'][:100]}")
     held = [sim for sim in snap["sims"] if sim["holder"]]
-    print(f"simulators: {len(held)}/{len(snap['sims'])} in use  ({snap.get('device', '?')}, {snap.get('runtime', '?')}, {snap['lease_minutes']}m lease)")
+    print(f"simulators: {len(held)}/{len(snap['sims'])} in use  ({snap.get('device', '?')}, {snap.get('runtime', '?')}, {snap['lease_minutes']}m lease, {idle_text(snap)})")
+    idle = idle_minutes(snap)
     for sim in snap["sims"]:
-        if not sim["holder"]:
+        if not sim["holder"] and sim.get("released_at"):
+            off = "" if idle is None else f", shuts down in {dur(sim['released_at'] + idle * 60 - now)}"
+            print(f"  {sim['name']:<8} {sim['udid']}  free (booted{off})")
+        elif not sim["holder"]:
             print(f"  {sim['name']:<8} {sim['udid']}  free")
         else:
             left = "building" if sim["holder"] in busy else f"{dur(sim['expires'] - now)} left"
@@ -417,6 +459,12 @@ def cmd_destroy(args):
         die("some simulators were not deleted. Run 'simq destroy' again.")
 
 
+def idle_arg(value):
+    if value == "never" or (value.isdigit()):
+        return value
+    raise argparse.ArgumentTypeError("use a number of minutes (0 or more) or 'never'")
+
+
 def main():
     p = argparse.ArgumentParser(prog="simq", description=HELP, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True, metavar="command")
@@ -425,6 +473,9 @@ def main():
     q.add_argument("--builds", type=int, help="max builds at the same time (default 2)")
     q.add_argument("--sims", type=int, help="number of simulators in the pool (default 3)")
     q.add_argument("--lease", type=int, help="minutes a simulator lease lasts without use (default 30)")
+    q.add_argument("--idle-shutdown", type=idle_arg, metavar="MINUTES|never",
+                   help="minutes a released simulator stays booted for the next agent; 0 shuts it down at once "
+                        "(default), never keeps it booted")
     q.add_argument("--device", help='device type, for example "iPhone 17" (default: newest iPhone)')
     q.add_argument("--runtime", help='iOS runtime, for example "26.5" (default: newest)')
     q.set_defaults(fn=cmd_init)
