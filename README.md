@@ -13,22 +13,32 @@ One Python file. No dependencies. No server.
 
 ## Install
 
-Claude Code (plugin: the skill and the `simq` command):
+The CLI is one file inside the skill folder (`skills/simq/bin/simq`), so every way to install the skill also brings the CLI.
+
+**Claude Code plugin.** The skill and the `simq` command for the agent:
 
 ```sh
-claude plugin marketplace add <github-user>/simq
+claude plugin marketplace add luiseel/simq
 claude plugin install simq@simq
 ```
 
-Other agents (Codex and others), or to use `simq` in your own terminal:
+**Only the skill**, for any agent that reads skills (Codex and others):
 
 ```sh
-git clone https://github.com/<github-user>/simq && ./simq/install.sh
+npx skills add luiseel/simq
 ```
 
-`install.sh` links `bin/simq` into `~/.local/bin` and the skill into `~/.agents/skills` and `~/.claude/skills`.
+The skill tells the agent to check for `simq` and, if it is missing, to ask you to link `<skill folder>/bin/simq` into a folder on your `PATH`.
 
-Then create the pool one time:
+**From a clone**, to also have `simq` in your own terminal:
+
+```sh
+git clone https://github.com/luiseel/simq && ./simq/install.sh
+```
+
+`install.sh` links the CLI into `~/.local/bin` and the skill into `~/.agents/skills` and `~/.claude/skills`. Do not use it together with the plugin: Claude would then see the skill two times.
+
+Then create the pool one time, in your terminal or by asking the agent (it asks you first):
 
 ```sh
 simq init         # 2 build slots, 3 simulators (newest iPhone, newest iOS)

@@ -1,0 +1,524 @@
+#!/usr/bin/env python3
+import argparse
+import fcntl
+import json
+import os
+import re
+import shlex
+import signal
+import subprocess
+import sys
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+HOME = Path(os.environ.get("SIMQ_HOME") or Path.home() / ".simq")
+STATE_FILE = HOME / "state.json"
+LOCK_FILE = HOME / "lock"
+HISTORY_FILE = HOME / "history.jsonl"
+POLL_SECONDS = 1.0
+TIMEOUT_EXIT = 3
+DEST_ACTIONS = {"build", "build-for-testing", "test", "test-without-building", "analyze"}
+TEST_ACTIONS = {"test", "test-without-building"}
+OTHER_ACTIONS = {"clean", "archive", "install", "installsrc", "docbuild"}
+INFO_FLAGS = ("-list", "-show", "-version", "-help", "-usage", "-export", "-import", "-create-xcframework",
+              "-download", "-runFirstLaunch", "-checkFirstLaunchStatus", "-resolvePackageDependencies")
+
+HELP = """\
+simq: a queue for iOS builds and a pool of simulators, shared by many agents.
+
+Rules for agents:
+  1. Run every build and test through simq:   simq run -- xcodebuild ...
+  2. Get one simulator at the start of a task: UDID=$(simq sim acquire)
+  3. Give it back at the end of the task:      simq sim release
+  4. If simq says "waiting", wait. Do not cancel. Do not retry.
+
+simq run adds "-destination id=<your simulator>" and "-parallel-testing-enabled NO"
+to xcodebuild when you do not set them.
+
+Exit code 3 means simq timed out while it waited.
+Agent name: $SIMQ_AGENT, else the git root of the current folder.
+State folder: ~/.simq (set $SIMQ_HOME to change it).
+"""
+
+
+def log(msg):
+    print(f"simq: {msg}", file=sys.stderr, flush=True)
+
+
+def die(msg, code=1):
+    log(msg)
+    sys.exit(code)
+
+
+def agent_id():
+    if os.environ.get("SIMQ_AGENT"):
+        return os.environ["SIMQ_AGENT"]
+    out = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    return out.stdout.strip() if out.returncode == 0 else os.getcwd()
+
+
+def short(agent):
+    return os.path.basename(agent.rstrip("/")) or agent
+
+
+def dur(seconds):
+    seconds = int(max(seconds, 0))
+    h, m, s = seconds // 3600, seconds % 3600 // 60, seconds % 60
+    return f"{h}h{m:02d}m" if h else f"{m}m{s:02d}s" if m else f"{s}s"
+
+
+def alive(pid):
+    if not pid or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def simctl(*args, check=True):
+    out = subprocess.run(["xcrun", "simctl", *args], capture_output=True, text=True)
+    if check and out.returncode != 0:
+        die(f"'simctl {' '.join(args)}' failed: {out.stderr.strip()}")
+    return out
+
+
+@contextmanager
+def locked_state():
+    HOME.mkdir(parents=True, exist_ok=True)
+    with open(LOCK_FILE, "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        s = json.loads(STATE_FILE.read_text()) if STATE_FILE.exists() else {}
+        yield s
+        if s:
+            tmp = STATE_FILE.with_suffix(".tmp")
+            tmp.write_text(json.dumps(s, indent=2))
+            os.replace(tmp, STATE_FILE)
+        elif STATE_FILE.exists():
+            STATE_FILE.unlink()
+
+
+def require(s):
+    if not s:
+        die("simq is not set up. Run: simq init")
+
+
+def held_sim(s, agent):
+    return next((sim for sim in s["sims"] if sim["holder"] == agent), None)
+
+
+def renew(s, agent):
+    sim = held_sim(s, agent)
+    if sim:
+        sim["expires"] = time.time() + s["lease_minutes"] * 60
+
+
+def delete_sim(sim):
+    simctl("shutdown", sim["udid"], check=False)
+    out = simctl("delete", sim["udid"], check=False)
+    if out.returncode == 0 or "Invalid device" in out.stderr:
+        return True
+    log(f"cannot delete {sim['name']}: {out.stderr.strip()}. It stays in the pool.")
+    return False
+
+
+def idle_minutes(s):
+    return s.get("idle_minutes", 0)
+
+
+def idle_text(s):
+    idle = idle_minutes(s)
+    return "kept booted" if idle is None else "shut down on release" if idle == 0 else f"shut down {idle}m after release"
+
+
+def check_later(seconds):
+    subprocess.Popen(["sh", "-c", 'sleep "$0"; exec "$1" "$2" status', str(int(seconds) + 1), sys.executable,
+                      os.path.abspath(__file__)], start_new_session=True,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def free_sim(s, sim):
+    sim["holder"], sim["expires"] = None, 0
+    idle = idle_minutes(s)
+    if idle == 0:
+        simctl("shutdown", sim["udid"], check=False)
+        sim.pop("released_at", None)
+        return
+    sim["released_at"] = time.time()
+    if idle is not None:
+        check_later(idle * 60)
+
+
+def prune(s):
+    now = time.time()
+    s["running"] = [r for r in s["running"] if alive(r["pid"]) or alive(r.get("child"))]
+    s["waiting"] = [w for w in s["waiting"] if alive(w["pid"])]
+    busy = {r["agent"] for r in s["running"] + s["waiting"]}
+    for sim in s["sims"]:
+        if not sim["holder"]:
+            continue
+        if sim["holder"] in busy:
+            sim["expires"] = max(sim["expires"], now + s["lease_minutes"] * 60)
+        elif sim["expires"] < now:
+            log(f"lease of {sim['name']} by {short(sim['holder'])} expired")
+            free_sim(s, sim)
+    idle = idle_minutes(s)
+    for sim in s["sims"]:
+        if not sim["holder"] and sim.get("released_at") and idle is not None \
+                and now - sim["released_at"] >= idle * 60:
+            simctl("shutdown", sim["udid"], check=False)
+            del sim["released_at"]
+
+
+def warn_if_shared(s, agent, me):
+    others = [e for e in s["running"] + s["waiting"] if e["agent"] == agent and e["pid"] != me]
+    if others:
+        log(f"warning: another simq process uses the agent name '{short(agent)}'. "
+            "If several agents share this folder, give each one its own SIMQ_AGENT.")
+
+
+def wait_turn(kind, take, timeout):
+    me, agent, start, told = os.getpid(), agent_id(), time.time(), False
+    while True:
+        with locked_state() as s:
+            require(s)
+            prune(s)
+            if not any(w["pid"] == me for w in s["waiting"]):
+                s["waiting"].append({"pid": me, "kind": kind, "agent": agent, "since": start})
+            queue = [w["pid"] for w in s["waiting"] if w["kind"] == kind]
+            pos = queue.index(me)
+            result = take(s, pos)
+            if result is not None:
+                s["waiting"] = [w for w in s["waiting"] if w["pid"] != me]
+                return result, time.time() - start
+        if not told:
+            log(f"waiting for a {kind} (position {pos + 1}). This is normal. Do not cancel.")
+            told = True
+        if timeout and time.time() - start >= timeout:
+            die(f"timed out after {timeout}s while waiting for a {kind}", TIMEOUT_EXIT)
+        time.sleep(POLL_SECONDS)
+
+
+def adjust(cmd, udid):
+    i = 1 if cmd[0] == "xcrun" and len(cmd) > 1 else 0
+    if os.path.basename(cmd[i]) != "xcodebuild":
+        return cmd
+    args = set(cmd[i + 1:])
+    actions = args & (DEST_ACTIONS | OTHER_ACTIONS)
+    if not actions and not any(a.startswith(INFO_FLAGS) for a in args):
+        actions = {"build"}
+    extra = []
+    if actions & TEST_ACTIONS and "-parallel-testing-enabled" not in args:
+        extra += ["-parallel-testing-enabled", "NO"]
+    if actions & DEST_ACTIONS and "-destination" not in args:
+        if udid:
+            extra += ["-destination", f"id={udid}"]
+        elif actions & TEST_ACTIONS:
+            log("warning: you hold no simulator. Run 'simq sim acquire' first.")
+    if extra:
+        log(f"added: {shlex.join(extra)}")
+    return cmd + extra
+
+
+def cmd_init(args):
+    failed = False
+    with locked_state() as s:
+        if not s:
+            s.update(builds=2, lease_minutes=30, sims=[], running=[], waiting=[])
+        prune(s)
+        if args.builds is not None:
+            s["builds"] = args.builds
+        if args.lease is not None:
+            s["lease_minutes"] = args.lease
+        if args.idle_shutdown is not None:
+            s["idle_minutes"] = None if args.idle_shutdown == "never" else int(args.idle_shutdown)
+        target = args.sims if args.sims is not None else (len(s["sims"]) or 3)
+        if len(s["sims"]) < target:
+            runtime, device = pick_runtime_and_device(args.runtime, args.device)
+            s["runtime"], s["device"] = runtime["name"], device["name"]
+        while len(s["sims"]) < target:
+            used = {sim["name"] for sim in s["sims"]}
+            name = next(f"simq-{n}" for n in range(1, 1000) if f"simq-{n}" not in used)
+            log(f"creating {name} ({device['name']}, {runtime['name']})")
+            out = simctl("create", name, device["identifier"], runtime["identifier"], check=False)
+            if out.returncode != 0:
+                log(f"cannot create {name}: {out.stderr.strip()}")
+                failed = True
+                break
+            s["sims"].append({"name": name, "udid": out.stdout.strip(), "holder": None, "expires": 0})
+        while len(s["sims"]) > target:
+            free = [sim for sim in s["sims"] if not sim["holder"]]
+            if not free:
+                log("some simulators are in use. They were not removed.")
+                break
+            sim = free[-1]
+            log(f"deleting {sim['name']}")
+            if not delete_sim(sim):
+                break
+            s["sims"].remove(sim)
+    cmd_status(argparse.Namespace(json=False))
+    if failed:
+        sys.exit(1)
+
+
+def pick_runtime_and_device(runtime_arg, device_arg):
+    runtimes = json.loads(simctl("list", "-j", "runtimes").stdout)["runtimes"]
+    ios = [r for r in runtimes if r.get("platform") == "iOS" and r.get("isAvailable")]
+    if runtime_arg:
+        ios = [r for r in ios if runtime_arg in (r["identifier"], r["name"], r["version"])]
+    if not ios:
+        die("no matching iOS runtime. See: xcrun simctl list runtimes")
+    runtime = max(ios, key=lambda r: [int(p) for p in r["version"].split(".")])
+    types = runtime.get("supportedDeviceTypes", [])
+    if device_arg:
+        match = [t for t in types if device_arg in (t["name"], t["identifier"])]
+        if not match:
+            die(f"device '{device_arg}' is not supported by {runtime['name']}")
+        return runtime, match[0]
+    numbered = [t for t in types if re.fullmatch(r"iPhone \d+", t["name"])]
+    if numbered:
+        return runtime, max(numbered, key=lambda t: int(t["name"].split()[1]))
+    iphones = [t for t in types if t.get("productFamily") == "iPhone"]
+    if not iphones:
+        die(f"{runtime['name']} supports no iPhone. Use --device.")
+    return runtime, iphones[0]
+
+
+def cmd_sim_acquire(args):
+    agent = agent_id()
+
+    me = os.getpid()
+    with locked_state() as s:
+        require(s)
+        prune(s)
+        warn_if_shared(s, agent, me)
+
+    def take(s, pos):
+        mine = held_sim(s, agent)
+        if mine:
+            renew(s, agent)
+            return dict(mine, again=True)
+        free = sorted((sim for sim in s["sims"] if not sim["holder"]), key=lambda x: not x.get("released_at"))
+        if pos < len(free):
+            sim = free[0]
+            warm = sim.pop("released_at", None) is not None
+            sim["holder"] = agent
+            renew(s, agent)
+            return dict(sim, warm=warm)
+        return None
+
+    sim, _ = wait_turn("simulator", take, args.timeout)
+    if sim.get("again"):
+        log(f"you already hold {sim['name']}")
+    elif sim.get("warm"):
+        log(f"you hold {sim['name']}. It is still booted.")
+    else:
+        log(f"you hold {sim['name']}. Booting it.")
+    out = simctl("bootstatus", sim["udid"], "-b", check=False)
+    if out.returncode != 0:
+        die(f"cannot boot {sim['name']}: {out.stderr.strip()}. Try: simq destroy && simq init")
+    print(sim["udid"])
+
+
+def cmd_sim_release(args):
+    agent = agent_id()
+    with locked_state() as s:
+        require(s)
+        if args.udid:
+            sim = next((x for x in s["sims"] if args.udid in (x["udid"], x["name"])), None)
+            if not sim:
+                die(f"no simulator '{args.udid}' in the pool")
+            if sim["holder"] not in (agent, None) and not args.force:
+                die(f"{sim['name']} is held by {short(sim['holder'])}. Use --force.")
+        else:
+            sim = held_sim(s, agent)
+            if not sim:
+                log("you hold no simulator")
+                return
+        free_sim(s, sim)
+        note = "" if idle_minutes(s) == 0 else f" ({idle_text(s)})"
+    log(f"released {sim['name']}{note}")
+
+
+def signal_group(pgid, sig):
+    try:
+        os.killpg(pgid, sig)
+    except ProcessLookupError:
+        pass
+
+
+def cmd_run(args):
+    if not args.command:
+        die("missing command. Example: simq run -- xcodebuild -scheme App test")
+    agent, me = agent_id(), os.getpid()
+
+    def take(s, pos):
+        if pos >= s["builds"] - len(s["running"]):
+            return None
+        warn_if_shared(s, agent, me)
+        sim = held_sim(s, agent)
+        cmd = adjust(args.command, sim["udid"] if sim else None)
+        s["running"].append({"pid": me, "child": 0, "agent": agent, "cmd": shlex.join(cmd), "since": time.time()})
+        return cmd, sim["name"] if sim else None
+
+    (cmd, sim_name), waited = wait_turn("build slot", take, args.timeout)
+    start, code = time.time(), 127
+    try:
+        proc = subprocess.Popen(cmd, start_new_session=True)
+        signal.signal(signal.SIGTERM, lambda *_: signal_group(proc.pid, signal.SIGTERM))
+        signal.signal(signal.SIGHUP, lambda *_: signal_group(proc.pid, signal.SIGTERM))
+        with locked_state() as s:
+            for r in s["running"]:
+                if r["pid"] == me:
+                    r["child"] = proc.pid
+        while True:
+            try:
+                code = proc.wait()
+                break
+            except KeyboardInterrupt:
+                signal_group(proc.pid, signal.SIGINT)
+        code = 128 - code if code < 0 else code
+    except FileNotFoundError:
+        log(f"command not found: {cmd[0]}")
+    finally:
+        with locked_state() as s:
+            s["running"] = [r for r in s["running"] if r["pid"] != me]
+            renew(s, agent)
+        end = time.time()
+        with open(HISTORY_FILE, "a") as f:
+            f.write(json.dumps({
+                "agent": agent, "cmd": shlex.join(cmd), "sim": sim_name,
+                "start": start, "seconds": round(end - start, 1), "waited": round(waited, 1), "exit": code,
+            }) + "\n")
+    log(f"exit {code} after {dur(time.time() - start)} (waited {dur(waited)})")
+    sys.exit(code)
+
+
+def cmd_status(args):
+    with locked_state() as s:
+        require(s)
+        prune(s)
+        snap = json.loads(json.dumps(s))
+    if args.json:
+        print(json.dumps(snap, indent=2))
+        return
+    now = time.time()
+    busy = {r["agent"] for r in snap["running"]}
+    print(f"builds: {len(snap['running'])}/{snap['builds']} in use")
+    for r in snap["running"]:
+        print(f"  {dur(now - r['since']):>7}  {short(r['agent'])}  {r['cmd'][:100]}")
+    held = [sim for sim in snap["sims"] if sim["holder"]]
+    print(f"simulators: {len(held)}/{len(snap['sims'])} in use  ({snap.get('device', '?')}, {snap.get('runtime', '?')}, {snap['lease_minutes']}m lease, {idle_text(snap)})")
+    idle = idle_minutes(snap)
+    for sim in snap["sims"]:
+        if not sim["holder"] and sim.get("released_at"):
+            off = "" if idle is None else f", shuts down in {dur(sim['released_at'] + idle * 60 - now)}"
+            print(f"  {sim['name']:<8} {sim['udid']}  free (booted{off})")
+        elif not sim["holder"]:
+            print(f"  {sim['name']:<8} {sim['udid']}  free")
+        else:
+            left = "building" if sim["holder"] in busy else f"{dur(sim['expires'] - now)} left"
+            print(f"  {sim['name']:<8} {sim['udid']}  {short(sim['holder'])}  ({left})")
+    if snap["waiting"]:
+        print("waiting:")
+        for w in snap["waiting"]:
+            print(f"  {dur(now - w['since']):>7}  {w['kind']:<10}  {short(w['agent'])}")
+
+
+def cmd_log(args):
+    lines = HISTORY_FILE.read_text().splitlines()[-args.n:] if HISTORY_FILE.exists() else []
+    for line in lines:
+        if args.json:
+            print(line)
+            continue
+        e = json.loads(line)
+        when = time.strftime("%m-%d %H:%M", time.localtime(e["start"]))
+        print(f"{when}  exit {e['exit']:<3}  {dur(e['seconds']):>7}  wait {dur(e['waited']):>6}  {short(e['agent'])}  {e['cmd'][:80]}")
+
+
+def cmd_destroy(args):
+    with locked_state() as s:
+        if not s:
+            log("nothing to destroy")
+            return
+        prune(s)
+        if (s["running"] or any(sim["holder"] for sim in s["sims"])) and not args.force:
+            die("builds or leases are active. See 'simq status'. Use --force.")
+        for sim in list(s["sims"]):
+            log(f"deleting {sim['name']}")
+            if delete_sim(sim):
+                s["sims"].remove(sim)
+        left = len(s["sims"])
+        if not left:
+            s.clear()
+    if left:
+        die("some simulators were not deleted. Run 'simq destroy' again.")
+
+
+def idle_arg(value):
+    if value == "never" or (value.isdigit()):
+        return value
+    raise argparse.ArgumentTypeError("use a number of minutes (0 or more) or 'never'")
+
+
+def main():
+    p = argparse.ArgumentParser(prog="simq", description=HELP, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True, metavar="command")
+
+    q = sub.add_parser("init", help="create or resize the pool (run again to change limits)")
+    q.add_argument("--builds", type=int, help="max builds at the same time (default 2)")
+    q.add_argument("--sims", type=int, help="number of simulators in the pool (default 3)")
+    q.add_argument("--lease", type=int, help="minutes a simulator lease lasts without use (default 30)")
+    q.add_argument("--idle-shutdown", type=idle_arg, metavar="MINUTES|never",
+                   help="minutes a released simulator stays booted for the next agent; 0 shuts it down at once "
+                        "(default), never keeps it booted")
+    q.add_argument("--device", help='device type, for example "iPhone 17" (default: newest iPhone)')
+    q.add_argument("--runtime", help='iOS runtime, for example "26.5" (default: newest)')
+    q.set_defaults(fn=cmd_init)
+
+    q = sub.add_parser("sim", help="acquire or release a simulator")
+    simsub = q.add_subparsers(dest="action", required=True, metavar="action")
+    a = simsub.add_parser("acquire", help="wait for a free simulator, boot it, print its UDID")
+    a.add_argument("--timeout", type=int, default=0, help="seconds to wait (default: no limit)")
+    a.set_defaults(fn=cmd_sim_acquire)
+    a = simsub.add_parser("release", help="shut down your simulator and return it to the pool")
+    a.add_argument("udid", nargs="?", help="UDID or name (default: the one you hold)")
+    a.add_argument("--force", action="store_true", help="release a simulator that another agent holds")
+    a.set_defaults(fn=cmd_sim_release)
+
+    q = sub.add_parser("run", help="wait for a build slot, then run a command:  simq run -- <cmd>")
+    q.add_argument("--timeout", type=int, default=0, help="seconds to wait for a slot (default: no limit)")
+    q.set_defaults(fn=cmd_run)
+
+    q = sub.add_parser("status", help="show builds, simulators and the queue")
+    q.add_argument("--json", action="store_true")
+    q.set_defaults(fn=cmd_status)
+
+    q = sub.add_parser("log", help="show build history")
+    q.add_argument("-n", type=int, default=20, help="number of entries (default 20)")
+    q.add_argument("--json", action="store_true")
+    q.set_defaults(fn=cmd_log)
+
+    q = sub.add_parser("destroy", help="delete the pool simulators and the state")
+    q.add_argument("--force", action="store_true")
+    q.set_defaults(fn=cmd_destroy)
+
+    argv, command = sys.argv[1:], []
+    if "--" in argv:
+        i = argv.index("--")
+        argv, command = argv[:i], argv[i + 1:]
+    args, unknown = p.parse_known_args(argv)
+    if unknown and args.cmd == "run":
+        die(f"put the command after --: simq run -- {shlex.join(unknown)}", 2)
+    if unknown:
+        p.error(f"unrecognized arguments: {' '.join(unknown)}")
+    args.command = command
+    args.fn(args)
+
+
+if __name__ == "__main__":
+    main()

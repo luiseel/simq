@@ -7,6 +7,14 @@ description: Run iOS builds, tests and simulators through simq, a shared queue t
 
 Many agents share this computer. `simq` limits how many builds run at the same time and gives each agent its own simulator. Do not go around it: if you do, the computer becomes slow for all agents.
 
+## Setup (check once per session)
+
+1. Run `command -v simq`. If it prints nothing, simq is not on the `PATH`. The CLI is in this skill's folder: `<this skill's folder>/bin/simq`.
+   - Ask the user to link it one time: `ln -s "<this skill's folder>/bin/simq" ~/.local/bin/simq` (any folder on the `PATH` works).
+   - Until then, run it by its full path, in place of `simq` in every command below.
+   - If it says "permission denied", run `chmod +x "<this skill's folder>/bin/simq"`, or run it as `python3 "<this skill's folder>/bin/simq"`.
+2. Run `simq status`. If it says simq is not set up, ask the user if you can run `simq init` (2 build slots and 3 simulators, which are created on this computer). Run it only when the user agrees.
+
 ## Rules
 
 1. Never run `xcodebuild` directly. Always use `simq run -- xcodebuild ...`.
@@ -56,4 +64,4 @@ Shell variables do not always last between your commands. If `$UDID` is empty, r
 - A simulator lease expires after 30 minutes without a build. Each `simq run` extends it. After it expires, another agent can take the simulator.
 - The simulator you get can be already booted and contain apps and data from another agent. Do not expect a clean device: install your app again before you test.
 - Exit code `3` means simq timed out while it waited (only with `--timeout`).
-- If simq says it is not set up, tell the user. Do not run `simq init` or `simq destroy` yourself.
+- Run `simq init` only when the user agrees (see Setup). Never run `simq destroy`: it deletes the simulators of all agents.
