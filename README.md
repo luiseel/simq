@@ -38,7 +38,9 @@ git clone https://github.com/luiseel/simq && ./simq/install.sh
 
 `install.sh` links the CLI into `~/.local/bin` and the skill into `~/.agents/skills` and `~/.claude/skills`. Do not use it together with the plugin: Claude would then see the skill two times.
 
-If you use zsh (the default on macOS) and `~/.local/bin` isn't on your `PATH`, the installer prompts before adding it to `~/.zshrc` for future terminals. Pass `--skip-path` to skip the prompt or `--update-path` to add it without prompting. Non-interactive installs leave your shell config alone unless you pass `--update-path`. For other shells, add `~/.local/bin` to your `PATH` manually.
+If you use zsh (the default on macOS) and `~/.local/bin` isn't on your `PATH`, the installer prompts before adding it to `~/.zshrc` (or `$ZDOTDIR/.zshrc` if set) for future terminals. Pass `--skip-path` to skip the prompt or `--update-path` to add it without prompting. Non-interactive installs leave your shell config alone unless you pass `--update-path`.
+
+For other shells, add `~/.local/bin` to your `PATH` manually. If a requested PATH update fails, the installer leaves the CLI and skill links in place, prints manual instructions, and exits with a nonzero status.
 
 Then create the pool once, in your terminal or by asking the agent. If you just ran `install.sh` and `simq` isn't on your current terminal's `PATH`, run `"$HOME/.local/bin/simq" init` instead:
 
