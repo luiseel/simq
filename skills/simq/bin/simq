@@ -488,7 +488,7 @@ def main():
     a = simsub.add_parser("acquire", help="wait for a free simulator, boot it, print its UDID")
     a.add_argument("--timeout", type=int, default=0, help="seconds to wait (default: no limit)")
     a.set_defaults(fn=cmd_sim_acquire)
-    a = simsub.add_parser("release", help="shut down your simulator and return it to the pool")
+    a = simsub.add_parser("release", help="return your simulator to the pool (it stays booted for the idle-shutdown time)")
     a.add_argument("udid", nargs="?", help="UDID or name (default: the one you hold)")
     a.add_argument("--force", action="store_true", help="release a simulator that another agent holds")
     a.set_defaults(fn=cmd_sim_release)
