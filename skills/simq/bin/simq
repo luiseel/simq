@@ -126,8 +126,11 @@ def delete_sim(sim):
     return False
 
 
+DEFAULT_IDLE_MINUTES = 10
+
+
 def idle_minutes(s):
-    return s.get("idle_minutes", 0)
+    return s.get("idle_minutes", DEFAULT_IDLE_MINUTES)
 
 
 def idle_text(s):
@@ -474,8 +477,8 @@ def main():
     q.add_argument("--sims", type=int, help="number of simulators in the pool (default 3)")
     q.add_argument("--lease", type=int, help="minutes a simulator lease lasts without use (default 30)")
     q.add_argument("--idle-shutdown", type=idle_arg, metavar="MINUTES|never",
-                   help="minutes a released simulator stays booted for the next agent; 0 shuts it down at once "
-                        "(default), never keeps it booted")
+                   help="minutes a released simulator stays booted for the next agent (default 10); "
+                        "0 shuts it down at once, never keeps it booted")
     q.add_argument("--device", help='device type, for example "iPhone 17" (default: newest iPhone)')
     q.add_argument("--runtime", help='iOS runtime, for example "26.5" (default: newest)')
     q.set_defaults(fn=cmd_init)
