@@ -52,9 +52,9 @@ Change the limits at any time:
 
 ```sh
 simq init --builds 1 --sims 2 --lease 45
-simq init --idle-shutdown 10      # keep a released simulator booted 10 minutes for the next agent
+simq init --idle-shutdown 10      # keep a released simulator booted 10 minutes for the next agent (default)
 simq init --idle-shutdown never   # keep released simulators booted (uses RAM, saves boots)
-simq init --idle-shutdown 0       # shut down at once on release (default)
+simq init --idle-shutdown 0       # shut down at once on release
 simq init --device "iPhone 17" --runtime 26.5   # used for new simulators only
 ```
 
@@ -65,7 +65,7 @@ To change the device of existing simulators, run `simq destroy`, then `simq init
 ```sh
 UDID=$(simq sim acquire)                       # wait, boot, print UDID
 simq run -- xcodebuild -scheme App test        # wait for a slot, run, log
-simq sim release                               # shut down, return to pool
+simq sim release                               # return to pool (stays booted 10 min)
 simq status                                    # who holds what, who waits
 simq log                                       # build history
 ```
@@ -75,7 +75,7 @@ simq log                                       # build history
 - State is in `~/.simq/state.json`, protected by a file lock. History is in `~/.simq/history.jsonl`.
 - `simq run` holds a build slot while the command runs. If the process stops, the slot becomes free. Agents cannot forget to unlock.
 - A simulator lease expires after 30 minutes without a build. Then another agent can take the simulator.
-- A boot is expensive. With `--idle-shutdown`, a released simulator stays booted, and the next agent gets it at once. A booted simulator uses RAM (often 1 to 2 GB) and keeps the apps and data of the last agent. simq starts a small timer on release, so the simulator shuts down on time even when no simq command runs.
+- A boot is expensive. A released simulator stays booted for 10 minutes (change it with `--idle-shutdown`), and the next agent gets it at once. A booted simulator uses RAM (often 1 to 2 GB) and keeps the apps and data of the last agent. simq starts a small timer on release, so the simulator shuts down on time even when no simq command runs.
 - For `xcodebuild`, `simq run` adds `-destination id=<leased UDID>` and, for tests, `-parallel-testing-enabled NO`, when you did not set them.
 - Agent name: `$SIMQ_AGENT`, else the git root of the current folder.
 
