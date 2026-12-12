@@ -1,88 +1,92 @@
 # simq
 
-A queue for iOS builds and a pool of simulators, shared by many agents on one Mac.
+A build queue and simulator pool for coordinating multiple AI agents building and testing iOS apps on one Mac.
 
-When many agents build and test at the same time, the computer becomes slow. `simq` sets two limits:
+Parallel `xcodebuild` runs and booted simulators quickly saturate CPU and RAM. `simq` enforces two limits with FIFO queues:
 
-- **Build slots**: how many `xcodebuild` (or other) commands run at the same time.
-- **Simulators**: a fixed pool. Each agent leases one simulator and uses only that one.
+- **Build slots** — caps how many `xcodebuild` (or other) commands run at once.
+- **Simulator pool** — a fixed set of `simctl` devices, leased one per agent.
 
-When no slot or simulator is free, the agent waits in a first-in, first-out queue.
-
-One Python file. No dependencies. No server.
+Single Python 3 script. Standard library only. No daemon.
 
 ## Install
 
-The CLI is one file inside the skill folder (`skills/simq/bin/simq`), so every way to install the skill also brings the CLI.
+The CLI lives inside the skill directory (`skills/simq/bin/simq`), so installing the skill includes it.
 
-**Claude Code plugin.** The skill and the `simq` command for the agent:
+**Claude Code plugin** (installs the skill and exposes `simq` via `bin/simq`):
 
 ```sh
 claude plugin marketplace add luiseel/simq
 claude plugin install simq@simq
 ```
 
-**Only the skill**, for any agent that reads skills (Codex and others):
+**Agent skill only** (Codex and other Agent Skills clients):
 
 ```sh
 npx skills add luiseel/simq
 ```
 
-The skill tells the agent to check for `simq` and, if it is missing, to ask you to link `<skill folder>/bin/simq` into a folder on your `PATH`.
+The skill instructs the agent to check `command -v simq` and, if missing, run it from the skill directory or ask you to symlink it onto your `PATH`.
 
-**From a clone**, to also have `simq` in your own terminal:
+**From a clone** (adds `simq` to your own terminal too):
 
 ```sh
 git clone https://github.com/luiseel/simq && ./simq/install.sh
 ```
 
-`install.sh` links the CLI into `~/.local/bin` and the skill into `~/.agents/skills` and `~/.claude/skills`. Do not use it together with the plugin: Claude would then see the skill two times.
+`install.sh` symlinks `~/.local/bin/simq`, `~/.agents/skills/simq`, and `~/.claude/skills/simq` (don't combine it with the Claude Code plugin, or the skill will load twice). On zsh, it prompts to add `~/.local/bin` to `~/.zshrc` (or `$ZDOTDIR/.zshrc`) when missing; pass `--update-path` or `--skip-path` to control this non-interactively.
 
-If you use zsh (the default on macOS) and `~/.local/bin` isn't on your `PATH`, the installer prompts before adding it to `~/.zshrc` (or `$ZDOTDIR/.zshrc` if set) for future terminals. Pass `--skip-path` to skip the prompt or `--update-path` to add it without prompting. Non-interactive installs leave your shell config alone unless you pass `--update-path`.
+## Setup
 
-For other shells, add `~/.local/bin` to your `PATH` manually. If a requested PATH update fails, the installer leaves the CLI and skill links in place, prints manual instructions, and exits with a nonzero status.
-
-Then create the pool once, in your terminal or by asking the agent. If you just ran `install.sh` and `simq` isn't on your current terminal's `PATH`, run `"$HOME/.local/bin/simq" init` instead:
+Create the pool once (use `"$HOME/.local/bin/simq" init` if `~/.local/bin` isn't on your current shell's `PATH` yet):
 
 ```sh
-simq init         # 2 build slots, 3 simulators (newest iPhone, newest iOS)
+simq init   # 2 build slots, 3 simulators (newest iPhone, newest available iOS), 30m lease, 10m idle shutdown
 ```
 
-Change the limits at any time:
+Re-run `simq init` anytime to adjust limits without recreating existing simulators:
 
 ```sh
 simq init --builds 1 --sims 2 --lease 45
-simq init --idle-shutdown 10      # keep a released simulator booted 10 minutes for the next agent (default)
-simq init --idle-shutdown never   # keep released simulators booted (uses RAM, saves boots)
-simq init --idle-shutdown 0       # shut down at once on release
-simq init --device "iPhone 17" --runtime 26.5   # used for new simulators only
+simq init --idle-shutdown 10      # keep released simulators booted for 10m (default)
+simq init --idle-shutdown never   # keep released simulators booted indefinitely
+simq init --idle-shutdown 0       # shut down immediately on release (and shut down idle ones now)
+simq init --device "iPhone 17" --runtime 26.5   # applies only to newly created simulators
 ```
 
-To change the device of existing simulators, run `simq destroy`, then `simq init`.
+Shrinking `--sims` deletes free simulators only (in-use ones are kept). To change the device or runtime of existing simulators, run `simq destroy && simq init`.
 
-## Use
+## Usage
 
 ```sh
-UDID=$(simq sim acquire)                       # wait, boot, print UDID
-simq run -- xcodebuild -scheme App test        # wait for a slot, run, log
-simq sim release                               # return to pool (stays booted 10 min)
-simq status                                    # who holds what, who waits
-simq log                                       # build history
+UDID=$(simq sim acquire)                       # wait for a free simulator, boot it, print UDID
+simq run -- xcodebuild -scheme App test        # wait for a build slot, run, log to history
+simq sim release                               # return your simulator to the pool
+simq status                                    # active builds, pool leases, and wait queue (--json)
+simq log                                       # recent build history (-n 20, --json)
+simq destroy                                   # shut down and delete pool simulators (--force)
 ```
+
+Useful options:
+
+- `simq sim acquire --timeout <sec>` / `simq run --timeout <sec>` — stop waiting after `<sec>` seconds and exit with code `3`.
+- `simq sim release [udid|name] [--force]` — release a specific simulator by UDID or pool name (`simq-1`, ...); `--force` releases another agent's lease.
+- `simq destroy --force` — delete the pool even if builds or leases are active (preserves `history.jsonl`).
 
 ## How it works
 
-- State is in `~/.simq/state.json`, protected by a file lock. History is in `~/.simq/history.jsonl`.
-- `simq run` holds a build slot while the command runs. If the process stops, the slot becomes free. Agents cannot forget to unlock.
-- A simulator lease expires after 30 minutes without a build. Then another agent can take the simulator.
-- A boot is expensive. A released simulator stays booted for 10 minutes (change it with `--idle-shutdown`), and the next agent gets it at once. A booted simulator uses RAM (often 1 to 2 GB) and keeps the apps and data of the last agent. simq starts a small timer on release, so the simulator shuts down on time even when no simq command runs.
-- For `xcodebuild`, `simq run` adds `-destination id=<leased UDID>` and, for tests, `-parallel-testing-enabled NO`, when you did not set them.
-- Agent name: `$SIMQ_AGENT`, else the git root of the current folder.
+- **File-locked state, no server.** Pool state lives in `~/.simq/state.json` (override with `$SIMQ_HOME`), synchronized with `fcntl.flock` on `~/.simq/lock` and updated atomically. Build runs are appended to `~/.simq/history.jsonl`. Waiters poll every second in FIFO order.
+- **Safe build slots & signal forwarding.** `simq run -- <cmd>` runs the command in its own process group, forwards `SIGINT`, `SIGTERM`, and `SIGHUP` to that group, and exits with the child's status. Slots are released on exit, and dead wrapper/child PIDs are pruned automatically so crashes cannot leak slots.
+- **Automatic `xcodebuild` flags.** When running `xcodebuild` (directly or via `xcrun xcodebuild`), `simq run` injects:
+  - `-destination id=<leased UDID>` for `build`, `build-for-testing`, `test`, `test-without-building`, and `analyze` (or implicit default `build`), unless `-destination` is already set.
+  - `-parallel-testing-enabled NO` for `test` and `test-without-building`, unless already set.
+  Non-`xcodebuild` commands run unmodified through the same build queue.
+- **Simulator leases & warm reuse.** `simq sim acquire` is idempotent (re-acquiring returns your current simulator) and prefers already-booted free simulators. Leases renew while the agent is queued or building and expire after `--lease` minutes (default `30`) of inactivity. Released simulators stay booted for `--idle-shutdown` minutes (default `10`) and are shut down by a detached background timer even if no further `simq` commands run. Warm simulators retain apps and data from previous runs.
+- **Agent identity.** Resolved from `$SIMQ_AGENT`, then the current `git` repository root, then the working directory. If concurrent `simq` processes share an agent name (e.g. multiple agents in the same checkout), `simq` warns on `stderr` so you can set distinct `SIMQ_AGENT` values.
 
 ## Agents
 
-The skill is in `skills/simq/SKILL.md` (Agent Skills format: Claude Code, Codex and others).
-For an agent without skill support, add this to its `AGENTS.md`:
+The agent skill is in [`skills/simq/SKILL.md`](skills/simq/SKILL.md). For agents without skill support, add this to `AGENTS.md`:
 
 ```md
 ## iOS builds and simulators
