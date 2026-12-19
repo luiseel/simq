@@ -12,6 +12,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+VERSION = "0.1.6"
 HOME = Path(os.environ.get("SIMQ_HOME") or Path.home() / ".simq")
 STATE_FILE = HOME / "state.json"
 LOCK_FILE = HOME / "lock"
@@ -462,6 +463,47 @@ def cmd_destroy(args):
         die("some simulators were not deleted. Run 'simq destroy' again.")
 
 
+def cmd_version(args):
+    print(f"simq {VERSION}")
+
+
+def cmd_update(args):
+    script = Path(__file__).resolve()
+    root = script.parents[3] if len(script.parents) > 3 else None
+    guidance = ("simq update requires a Git clone installation. Update plugin or skills "
+                "installations through their installer, or clone https://github.com/luiseel/simq "
+                "and run its install.sh.")
+    if root is None or not (root / ".git").exists() or script.relative_to(root).as_posix() != "skills/simq/bin/simq":
+        die(guidance)
+
+    def git(*arguments):
+        try:
+            return subprocess.run(["git", "-C", str(root), *arguments], capture_output=True, text=True)
+        except FileNotFoundError:
+            die("Git is required to update simq. Install Git and try again.")
+
+    top = git("rev-parse", "--show-toplevel")
+    tracked = git("ls-files", "--error-unmatch", "skills/simq/bin/simq")
+    if top.returncode or Path(top.stdout.strip()).resolve() != root or tracked.returncode:
+        die(guidance)
+    status = git("status", "--porcelain", "--untracked-files=all")
+    if status.returncode:
+        die(status.stderr.strip(), status.returncode)
+    if status.stdout:
+        die(f"{root} has local changes. Commit, stash, or remove them yourself before updating.")
+    upstream = git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}")
+    if upstream.returncode:
+        die("this checkout has no upstream tracking branch. Configure one before running simq update.")
+    log(f"updating {root}")
+    result = git("pull", "--no-rebase", "--ff-only")
+    if result.stdout:
+        print(result.stdout, end="")
+    if result.stderr:
+        print(result.stderr, file=sys.stderr, end="")
+    if result.returncode:
+        sys.exit(result.returncode)
+
+
 def idle_arg(value):
     if value == "never" or (value.isdigit()):
         return value
@@ -470,7 +512,11 @@ def idle_arg(value):
 
 def main():
     p = argparse.ArgumentParser(prog="simq", description=HELP, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--version", action="version", version=f"simq {VERSION}")
     sub = p.add_subparsers(dest="cmd", required=True, metavar="command")
+
+    q = sub.add_parser("version", help="show the installed version")
+    q.set_defaults(fn=cmd_version)
 
     q = sub.add_parser("init", help="create or resize the pool (run again to change limits)")
     q.add_argument("--builds", type=int, help="max builds at the same time (default 2)")
@@ -509,6 +555,9 @@ def main():
     q = sub.add_parser("destroy", help="delete the pool simulators and the state")
     q.add_argument("--force", action="store_true")
     q.set_defaults(fn=cmd_destroy)
+
+    q = sub.add_parser("update", help="update a Git clone installation (fast-forward only)")
+    q.set_defaults(fn=cmd_update)
 
     argv, command = sys.argv[1:], []
     if "--" in argv:

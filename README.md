@@ -32,6 +32,19 @@ claude plugin install simq@simq
 npx skills add luiseel/simq
 ```
 
+## Update
+
+For an installation from a Git clone, run:
+
+```sh
+simq update
+```
+
+This runs `git pull --no-rebase --ff-only` in the installed clone, even from another directory.
+It refuses local changes and requires an upstream tracking branch. No reinstall is needed;
+start a new agent session to load changed skill instructions. Plugin and skill-only
+installations should be updated through their respective installer.
+
 ## Setup
 
 ```sh
@@ -51,6 +64,7 @@ Shrinking `--sims` only deletes free simulators. To change existing devices/runt
 ## Usage
 
 ```sh
+simq version                                   # installed version (also: simq --version)
 UDID=$(simq sim acquire)                        # acquire (or reuse) a simulator, boot it, print UDID
 simq run -- xcodebuild -scheme App test         # queue and run a command, log to history
 simq sim release [udid|name]                    # return to pool (--force to release another holder's lease)
