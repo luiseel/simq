@@ -32,6 +32,19 @@ claude plugin install simq@simq
 npx skills add luiseel/simq
 ```
 
+## Update
+
+For an installation from a Git clone, run:
+
+```sh
+simq update
+```
+
+This runs `git pull --no-rebase --ff-only` in the installed clone, even from another directory.
+It refuses local changes and requires an upstream tracking branch. No reinstall is needed;
+start a new agent session to load changed skill instructions. Plugin and skill-only
+installations should be updated through their respective installer.
+
 ## Setup
 
 ```sh
