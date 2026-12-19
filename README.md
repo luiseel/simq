@@ -51,6 +51,7 @@ Shrinking `--sims` only deletes free simulators. To change existing devices/runt
 ## Usage
 
 ```sh
+simq version                                   # installed version (also: simq --version)
 UDID=$(simq sim acquire)                        # acquire (or reuse) a simulator, boot it, print UDID
 simq run -- xcodebuild -scheme App test         # queue and run a command, log to history
 simq sim release [udid|name]                    # return to pool (--force to release another holder's lease)

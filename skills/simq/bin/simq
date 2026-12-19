@@ -12,6 +12,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+VERSION = "0.1.6"
 HOME = Path(os.environ.get("SIMQ_HOME") or Path.home() / ".simq")
 STATE_FILE = HOME / "state.json"
 LOCK_FILE = HOME / "lock"
@@ -462,6 +463,10 @@ def cmd_destroy(args):
         die("some simulators were not deleted. Run 'simq destroy' again.")
 
 
+def cmd_version(args):
+    print(f"simq {VERSION}")
+
+
 def idle_arg(value):
     if value == "never" or (value.isdigit()):
         return value
@@ -470,7 +475,11 @@ def idle_arg(value):
 
 def main():
     p = argparse.ArgumentParser(prog="simq", description=HELP, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--version", action="version", version=f"simq {VERSION}")
     sub = p.add_subparsers(dest="cmd", required=True, metavar="command")
+
+    q = sub.add_parser("version", help="show the installed version")
+    q.set_defaults(fn=cmd_version)
 
     q = sub.add_parser("init", help="create or resize the pool (run again to change limits)")
     q.add_argument("--builds", type=int, help="max builds at the same time (default 2)")
