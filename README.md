@@ -17,7 +17,7 @@ Single Python 3 script. Standard library only. No daemon.
 git clone https://github.com/luiseel/simq && ./simq/install.sh
 ```
 
-Links `~/.local/bin/simq`, `~/.agents/skills/simq`, and `~/.claude/skills/simq`. On zsh, prompts to add `~/.local/bin` to `PATH` in `~/.zshenv`, so non-interactive shells such as `ssh host simq status` find it too (`--update-path` / `--skip-path` to control non-interactively). Don't combine with the Claude Code plugin or the skill loads twice.
+Links `~/.local/bin/simq`, `~/.agents/skills/simq`, and `~/.claude/skills/simq`. On zsh, prompts to add `~/.local/bin` to `PATH` (`--update-path` / `--skip-path` to control non-interactively). Don't combine with the Claude Code plugin or the skill loads twice.
 
 **Claude Code plugin** (skill + `simq` CLI):
 
