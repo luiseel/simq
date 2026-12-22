@@ -36,10 +36,15 @@ configure_path() {
 
   case "${SHELL:-}" in
     */zsh)
-      rc_file="${ZDOTDIR:-$HOME}/.zshrc"
-      if [ -f "$rc_file" ] && grep -Fxq "$path_entry" "$rc_file"; then
-        return 0
-      fi
+      # .zshenv, not .zshrc: zsh reads .zshrc only in interactive shells, so
+      # `ssh host simq ...`, `zsh -lc` and scripts would not find simq.
+      zdir="${ZDOTDIR:-$HOME}"
+      rc_file="$zdir/.zshenv"
+      for f in "$zdir/.zshenv" "$zdir/.zshrc"; do
+        if [ -f "$f" ] && grep -Fxq "$path_entry" "$f"; then
+          return 0
+        fi
+      done
       if [ "$path_mode" = ask ] && [ -t 0 ] && [ -t 2 ]; then
         printf 'Add ~/.local/bin to your PATH for future terminals? [Y/n] ' >&2
         if IFS= read -r answer; then
