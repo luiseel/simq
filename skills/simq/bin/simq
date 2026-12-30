@@ -12,7 +12,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-VERSION = "0.1.6"
+VERSION = "0.1.7"
 HOME = Path(os.environ.get("SIMQ_HOME") or Path.home() / ".simq")
 STATE_FILE = HOME / "state.json"
 LOCK_FILE = HOME / "lock"
@@ -24,21 +24,28 @@ TEST_ACTIONS = {"test", "test-without-building"}
 OTHER_ACTIONS = {"clean", "archive", "install", "installsrc", "docbuild"}
 INFO_FLAGS = ("-list", "-show", "-version", "-help", "-usage", "-export", "-import", "-create-xcframework",
               "-download", "-runFirstLaunch", "-checkFirstLaunchStatus", "-resolvePackageDependencies")
+VALUE_FLAGS = set("""-scheme -target -configuration -project -workspace -sdk -arch -architecture -toolchain -xcconfig
+-destination -destination-timeout -derivedDataPath -archivePath -exportPath -exportOptionsPlist -resultBundlePath
+-resultBundleVersion -resultStreamPath -clonedSourcePackagesDirPath -packageCachePath -testPlan -testProductsPath
+-xctestrun -only-testing -skip-testing -only-test-configuration -skip-test-configuration -testLanguage -testRegion
+-jobs -localizationPath -importPath -exportLanguage -defaultLanguage -codesizeProfileOutputDir
+-test-enumeration-output-path""".split())
+XCRUN_VALUE_FLAGS = {"--sdk", "-sdk", "--toolchain", "-toolchain"}
 
 HELP = """\
 simq: a queue for iOS builds and a pool of simulators, shared by many agents.
 
 Rules for agents:
   1. Run every build and test through simq:   simq run -- xcodebuild ...
-  2. Get one simulator at the start of a task: UDID=$(simq sim acquire)
+  2. Get one simulator when a task needs one:  UDID=$(simq sim acquire)
   3. Give it back at the end of the task:      simq sim release
   4. If simq says "waiting", wait. Do not cancel. Do not retry.
 
-simq run adds "-destination id=<your simulator>" and "-parallel-testing-enabled NO"
-to xcodebuild when you do not set them.
+When you do not set them, simq run adds "-parallel-testing-enabled NO" to
+xcodebuild tests, and "-destination id=<your simulator>" only while you hold a simulator.
 
-Exit code 3 means simq timed out while it waited.
-Agent name: $SIMQ_AGENT, else the git root of the current folder.
+Exit code 3 is a queue timeout only when simq printed "timed out ... while waiting".
+Agent name: $SIMQ_AGENT, else the git root, else the current folder.
 State folder: ~/.simq (set $SIMQ_HOME to change it).
 """
 
@@ -82,7 +89,10 @@ def alive(pid):
 
 
 def simctl(*args, check=True):
-    out = subprocess.run(["xcrun", "simctl", *args], capture_output=True, text=True)
+    try:
+        out = subprocess.run(["xcrun", "simctl", *args], capture_output=True, text=True)
+    except FileNotFoundError:
+        out = subprocess.CompletedProcess(args, 127, "", "xcrun was not found on the PATH")
     if check and out.returncode != 0:
         die(f"'simctl {' '.join(args)}' failed: {out.stderr.strip()}")
     return out
@@ -145,10 +155,10 @@ def check_later(seconds):
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def free_sim(s, sim):
+def free_sim(s, sim, keep_booted=True):
     sim["holder"], sim["expires"] = None, 0
     idle = idle_minutes(s)
-    if idle == 0:
+    if idle == 0 or not keep_booted:
         simctl("shutdown", sim["udid"], check=False)
         sim.pop("released_at", None)
         return
@@ -207,22 +217,72 @@ def wait_turn(kind, take, timeout):
         time.sleep(POLL_SECONDS)
 
 
-def adjust(cmd, udid):
-    i = 1 if cmd[0] == "xcrun" and len(cmd) > 1 else 0
-    if os.path.basename(cmd[i]) != "xcodebuild":
-        return cmd
-    args = set(cmd[i + 1:])
-    actions = args & (DEST_ACTIONS | OTHER_ACTIONS)
-    if not actions and not any(a.startswith(INFO_FLAGS) for a in args):
+def xcodebuild_args(cmd):
+    i = 0
+    if os.path.basename(cmd[0]) == "xcrun":
+        i = 1
+        while i < len(cmd) and cmd[i].startswith("-"):
+            if cmd[i] in ("-f", "--find"):
+                return None
+            i += 2 if cmd[i] in XCRUN_VALUE_FLAGS else 1
+    if i >= len(cmd) or os.path.basename(cmd[i]) != "xcodebuild":
+        return None
+    return cmd[i + 1:]
+
+
+def xcode_actions(cmd):
+    rest = xcodebuild_args(cmd)
+    if rest is None:
+        return None
+    words, value = set(), False
+    for a in rest:
+        if not value:
+            words.add(a)
+        value = not value and a in VALUE_FLAGS
+    actions = words & (DEST_ACTIONS | OTHER_ACTIONS)
+    if not actions and not any(a.startswith(INFO_FLAGS) for a in words):
         actions = {"build"}
+    return actions
+
+
+def needs_sim(cmd):
+    actions = xcode_actions(cmd)
+    return bool(actions and actions & TEST_ACTIONS and "-destination" not in cmd)
+
+
+NO_SIM = ("you hold no simulator, so this test has no -destination. Run 'simq sim acquire' first. "
+          "If the test needs no simulator (for example macOS), pass -destination yourself.")
+
+
+def flag_values(cmd, flag):
+    return [cmd[k + 1] for k in range(len(cmd) - 1) if cmd[k] == flag]
+
+
+def adjust(cmd, udid, pool):
+    actions = xcode_actions(cmd)
+    if actions is None:
+        return cmd
+    args = set(cmd)
     extra = []
     if actions & TEST_ACTIONS and "-parallel-testing-enabled" not in args:
         extra += ["-parallel-testing-enabled", "NO"]
+    if any(v.upper() == "YES" for v in flag_values(cmd, "-parallel-testing-enabled")):
+        log("warning: -parallel-testing-enabled YES clones extra simulators outside the pool. "
+            "This makes the computer slow.")
+    mine = (udid or "").upper()
+    others = [u.upper() for u in pool if u.upper() != mine]
+    fix = "Remove it, and simq adds the simulator you hold." if udid else "Run 'simq sim acquire' first, then remove it."
+    for dest in flag_values(cmd, "-destination"):
+        d = dest.upper()
+        if ("SIMULATOR" in d and not (mine and mine in d)) or any(u in d for u in others):
+            log(f"warning: -destination '{dest}' does not use the id of your pool simulator. "
+                f"It can go around the pool. {fix}")
     if actions & DEST_ACTIONS and "-destination" not in args:
         if udid:
             extra += ["-destination", f"id={udid}"]
-        elif actions & TEST_ACTIONS:
-            log("warning: you hold no simulator. Run 'simq sim acquire' first.")
+        else:
+            log("warning: you hold no simulator, so no -destination was added. "
+                "Run 'simq sim acquire' first if this build needs a simulator.")
     if extra:
         log(f"added: {shlex.join(extra)}")
     return cmd + extra
@@ -306,7 +366,8 @@ def cmd_sim_acquire(args):
         if mine:
             renew(s, agent)
             return dict(mine, again=True)
-        free = sorted((sim for sim in s["sims"] if not sim["holder"]), key=lambda x: not x.get("released_at"))
+        free = sorted((sim for sim in s["sims"] if not sim["holder"]),
+                      key=lambda x: (bool(x.get("boot_failed")), not x.get("released_at")))
         if pos < len(free):
             sim = free[0]
             warm = sim.pop("released_at", None) is not None
@@ -317,14 +378,29 @@ def cmd_sim_acquire(args):
 
     sim, _ = wait_turn("simulator", take, args.timeout)
     if sim.get("again"):
-        log(f"you already hold {sim['name']}")
+        log(f"you already hold {sim['name']} as '{short(agent)}'. If you did not acquire it, "
+            "another agent shares your name. Set SIMQ_AGENT.")
     elif sim.get("warm"):
         log(f"you hold {sim['name']}. It is still booted.")
     else:
         log(f"you hold {sim['name']}. Booting it.")
     out = simctl("bootstatus", sim["udid"], "-b", check=False)
-    if out.returncode != 0:
-        die(f"cannot boot {sim['name']}: {out.stderr.strip()}. Try: simq destroy && simq init")
+    ok = out.returncode == 0
+    with locked_state() as s:
+        cur = next((x for x in s.get("sims", []) if x["udid"] == sim["udid"]), None)
+        mine = cur is not None and cur["holder"] == agent
+        if mine and ok:
+            cur.pop("boot_failed", None)
+            renew(s, agent)
+        elif mine:
+            free_sim(s, cur, keep_booted=False)
+            cur["boot_failed"] = True
+    if not ok:
+        error = out.stderr.strip() or out.stdout.strip() or f"exit {out.returncode}"
+        die(f"cannot boot {sim['name']} ({sim['udid']}): {error}. The lease was released. "
+            "Run 'simq sim acquire' again. If it fails again, tell the user.")
+    if not mine:
+        die(f"your lease of {sim['name']} ended while it booted. Run 'simq sim acquire' again.")
     print(sim["udid"])
 
 
@@ -361,15 +437,19 @@ def cmd_run(args):
     agent, me = agent_id(), os.getpid()
 
     def take(s, pos):
+        sim = held_sim(s, agent)
+        if not sim and needs_sim(args.command):
+            return None, None
         if pos >= s["builds"] - len(s["running"]):
             return None
         warn_if_shared(s, agent, me)
-        sim = held_sim(s, agent)
-        cmd = adjust(args.command, sim["udid"] if sim else None)
+        cmd = adjust(args.command, sim["udid"] if sim else None, [x["udid"] for x in s["sims"]])
         s["running"].append({"pid": me, "child": 0, "agent": agent, "cmd": shlex.join(cmd), "since": time.time()})
         return cmd, sim["name"] if sim else None
 
     (cmd, sim_name), waited = wait_turn("build slot", take, args.timeout)
+    if cmd is None:
+        die(NO_SIM, 2)
     start, code = time.time(), 127
     try:
         proc = subprocess.Popen(cmd, start_new_session=True)
