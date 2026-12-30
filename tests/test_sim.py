@@ -1,5 +1,6 @@
 import json
 import re
+import sys
 import time
 import unittest
 
@@ -55,6 +56,31 @@ class AcquireTests(SimqCase):
     def test_other_name_gets_other_sim(self):
         self.assertEqual(self.simq('sim', 'acquire').stdout.strip(), UDIDS[0])
         self.assertEqual(self.simq('sim', 'acquire', SIMQ_AGENT='agent-b').stdout.strip(), UDIDS[1])
+
+
+    def test_lease_lost_during_boot_fails(self):
+        steal = self.base / 'steal.py'
+        steal.write_text("import json, sys\n"
+                         "s = json.load(open(sys.argv[1]))\n"
+                         "s['sims'][0].update(holder='agent-b', expires=4102444800)\n"
+                         "json.dump(s, open(sys.argv[1], 'w'))\n")
+        result = self.simq('sim', 'acquire', STUB_BOOT_HOOK=f'{sys.executable} {steal} {self.home / "state.json"}')
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.stdout, '')
+        self.assertIn('your lease of simq-1 ended while it booted', result.stderr)
+        self.assertIn("Run 'simq sim acquire' again", result.stderr)
+        self.assertEqual(self.state()['sims'][0]['holder'], 'agent-b')
+        self.assertNotIn(f'simctl shutdown {UDIDS[0]}', self.xcrun_calls())
+
+    def test_missing_xcrun_releases_lease_without_traceback(self):
+        empty = self.base / 'empty'
+        empty.mkdir()
+        result = self.simq('sim', 'acquire', PATH=str(empty))
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertNotIn('Traceback', result.stderr)
+        self.assertIn('xcrun was not found on the PATH', result.stderr)
+        self.assertIn('lease was released', result.stderr)
+        self.assertIsNone(self.state()['sims'][0]['holder'])
 
 
 class VersionTests(SimqCase):

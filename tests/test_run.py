@@ -67,6 +67,33 @@ class RunTests(SimqCase):
         self.assertEqual(self.xcodebuild_args(),
                          ['test', '-parallel-testing-enabled', 'NO', '-destination', f'id={UDIDS[0]}'])
 
+    def test_option_value_named_like_an_action_is_not_an_action(self):
+        result = self.simq('run', '--', 'xcodebuild', '-scheme', 'test', 'build')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('no -destination was added', result.stderr)
+        self.assertEqual(self.xcodebuild_args(), ['-scheme', 'test', 'build'])
+        self.hold()
+        result = self.simq('run', '--', 'xcodebuild', '-configuration', 'test', 'build')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.xcodebuild_args(), ['-configuration', 'test', 'build', '-destination', f'id={UDIDS[0]}'])
+        result = self.simq('run', '--', 'xcodebuild', '-list', '-derivedDataPath', 'build')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('added:', result.stderr)
+
+    def test_xcrun_forms_are_detected(self):
+        full_path = str(self.stubs / 'xcrun')
+        result = self.simq('run', '--', full_path, 'xcodebuild', 'test')
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.hold()
+        added = f'added: -parallel-testing-enabled NO -destination id={UDIDS[0]}'
+        for prefix in ([full_path], ['xcrun', '--sdk', 'iphonesimulator'], ['xcrun', '-v']):
+            result = self.simq('run', '--', *prefix, 'xcodebuild', 'test')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(added, result.stderr, prefix)
+        result = self.simq('run', '--', 'xcrun', '--find', 'xcodebuild')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('added:', result.stderr)
+
     def test_child_exit_3_is_forwarded(self):
         result = self.simq('run', '--', 'sh', '-c', 'exit 3')
         self.assertEqual(result.returncode, 3)

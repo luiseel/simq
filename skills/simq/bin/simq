@@ -24,6 +24,13 @@ TEST_ACTIONS = {"test", "test-without-building"}
 OTHER_ACTIONS = {"clean", "archive", "install", "installsrc", "docbuild"}
 INFO_FLAGS = ("-list", "-show", "-version", "-help", "-usage", "-export", "-import", "-create-xcframework",
               "-download", "-runFirstLaunch", "-checkFirstLaunchStatus", "-resolvePackageDependencies")
+VALUE_FLAGS = set("""-scheme -target -configuration -project -workspace -sdk -arch -architecture -toolchain -xcconfig
+-destination -destination-timeout -derivedDataPath -archivePath -exportPath -exportOptionsPlist -resultBundlePath
+-resultBundleVersion -resultStreamPath -clonedSourcePackagesDirPath -packageCachePath -testPlan -testProductsPath
+-xctestrun -only-testing -skip-testing -only-test-configuration -skip-test-configuration -testLanguage -testRegion
+-jobs -localizationPath -importPath -exportLanguage -defaultLanguage -codesizeProfileOutputDir
+-test-enumeration-output-path""".split())
+XCRUN_VALUE_FLAGS = {"--sdk", "-sdk", "--toolchain", "-toolchain"}
 
 HELP = """\
 simq: a queue for iOS builds and a pool of simulators, shared by many agents.
@@ -82,7 +89,10 @@ def alive(pid):
 
 
 def simctl(*args, check=True):
-    out = subprocess.run(["xcrun", "simctl", *args], capture_output=True, text=True)
+    try:
+        out = subprocess.run(["xcrun", "simctl", *args], capture_output=True, text=True)
+    except FileNotFoundError:
+        out = subprocess.CompletedProcess(args, 127, "", "xcrun was not found on the PATH")
     if check and out.returncode != 0:
         die(f"'simctl {' '.join(args)}' failed: {out.stderr.strip()}")
     return out
@@ -207,13 +217,30 @@ def wait_turn(kind, take, timeout):
         time.sleep(POLL_SECONDS)
 
 
-def xcode_actions(cmd):
-    i = 1 if cmd[0] == "xcrun" and len(cmd) > 1 else 0
-    if os.path.basename(cmd[i]) != "xcodebuild":
+def xcodebuild_args(cmd):
+    i = 0
+    if os.path.basename(cmd[0]) == "xcrun":
+        i = 1
+        while i < len(cmd) and cmd[i].startswith("-"):
+            if cmd[i] in ("-f", "--find"):
+                return None
+            i += 2 if cmd[i] in XCRUN_VALUE_FLAGS else 1
+    if i >= len(cmd) or os.path.basename(cmd[i]) != "xcodebuild":
         return None
-    args = set(cmd[i + 1:])
-    actions = args & (DEST_ACTIONS | OTHER_ACTIONS)
-    if not actions and not any(a.startswith(INFO_FLAGS) for a in args):
+    return cmd[i + 1:]
+
+
+def xcode_actions(cmd):
+    rest = xcodebuild_args(cmd)
+    if rest is None:
+        return None
+    words, value = set(), False
+    for a in rest:
+        if not value:
+            words.add(a)
+        value = not value and a in VALUE_FLAGS
+    actions = words & (DEST_ACTIONS | OTHER_ACTIONS)
+    if not actions and not any(a.startswith(INFO_FLAGS) for a in words):
         actions = {"build"}
     return actions
 
@@ -359,18 +386,21 @@ def cmd_sim_acquire(args):
         log(f"you hold {sim['name']}. Booting it.")
     out = simctl("bootstatus", sim["udid"], "-b", check=False)
     ok = out.returncode == 0
-    if not ok or sim.get("boot_failed"):
-        with locked_state() as s:
-            cur = next((x for x in s.get("sims", []) if x["udid"] == sim["udid"]), None)
-            if cur and ok:
-                cur.pop("boot_failed", None)
-            elif cur and cur["holder"] == agent:
-                free_sim(s, cur, keep_booted=False)
-                cur["boot_failed"] = True
+    with locked_state() as s:
+        cur = next((x for x in s.get("sims", []) if x["udid"] == sim["udid"]), None)
+        mine = cur is not None and cur["holder"] == agent
+        if mine and ok:
+            cur.pop("boot_failed", None)
+            renew(s, agent)
+        elif mine:
+            free_sim(s, cur, keep_booted=False)
+            cur["boot_failed"] = True
     if not ok:
         error = out.stderr.strip() or out.stdout.strip() or f"exit {out.returncode}"
         die(f"cannot boot {sim['name']} ({sim['udid']}): {error}. The lease was released. "
             "Run 'simq sim acquire' again. If it fails again, tell the user.")
+    if not mine:
+        die(f"your lease of {sim['name']} ended while it booted. Run 'simq sim acquire' again.")
     print(sim["udid"])
 
 

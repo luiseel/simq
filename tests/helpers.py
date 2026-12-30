@@ -15,6 +15,7 @@ echo "$*" >> "$STUB_LOG"
 if [ "$1" = simctl ] && [ "$2" = bootstatus ] && [ "$3" = "$STUB_FAIL_BOOT" ]; then
   echo "Unable to boot device in current state" >&2; exit 149
 fi
+if [ "$1" = simctl ] && [ "$2" = bootstatus ] && [ -n "$STUB_BOOT_HOOK" ]; then sh -c "$STUB_BOOT_HOOK"; fi
 if [ "$1" = xcodebuild ]; then shift; exec xcodebuild "$@"; fi
 exit 0
 '''
@@ -46,9 +47,10 @@ class SimqCase(unittest.TestCase):
             (stubs / name).chmod(0o755)
         self.log_file = self.base / 'xcrun.log'
         self.xcb_file = self.base / 'xcodebuild.args'
+        self.stubs = stubs
         self.env = dict(os.environ, SIMQ_HOME=str(self.home), SIMQ_AGENT='agent-a',
                         PATH=f'{stubs}{os.pathsep}{os.environ["PATH"]}',
-                        STUB_LOG=str(self.log_file), STUB_XCB=str(self.xcb_file), STUB_FAIL_BOOT='')
+                        STUB_LOG=str(self.log_file), STUB_XCB=str(self.xcb_file), STUB_FAIL_BOOT='', STUB_BOOT_HOOK='')
         self.seed()
 
     def seed(self, sims=None, **extra):
