@@ -13,7 +13,7 @@ Many agents share this computer. `simq` limits how many builds run at the same t
    - Ask the user to link it one time: `mkdir -p ~/.local/bin && ln -sf "<this skill's folder>/bin/simq" ~/.local/bin/simq`. If `~/.local/bin` is not on the `PATH` (`echo $PATH`), use a folder that is, or add `export PATH="$HOME/.local/bin:$PATH"` to the shell profile.
    - Until then, run it by its full path, in place of `simq` in every command below.
    - If it says "permission denied", run `chmod +x "<this skill's folder>/bin/simq"`, or run it as `python3 "<this skill's folder>/bin/simq"`.
-2. Run `simq version`. This skill describes simq 0.1.7. If the installed version is lower, an older install is first on the `PATH`. Do not use it. Run the CLI in this skill's folder by its full path, `<this skill's folder>/bin/simq`, in place of `simq` in every command below. Tell the user. A git clone install updates with `simq update`.
+2. Run `simq version`. This skill describes simq 0.1.7. If the command fails or the version is lower, an older install is first on the `PATH`. Do not use it. Run the CLI in this skill's folder by its full path, `<this skill's folder>/bin/simq`, in place of `simq` in every command below. Tell the user. From 0.1.6 on, `simq update` updates a git clone install. An older install has no `simq version` and no `simq update`.
 3. Run `simq status`. If it says simq is not set up, ask the user if you can run `simq init` (2 build slots and 3 simulators, which are created on this computer). Run it only when the user agrees.
 
 ## Your agent name (before the first acquire)

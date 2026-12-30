@@ -1,5 +1,6 @@
 import json
 import re
+import shlex
 import sys
 import time
 import unittest
@@ -64,7 +65,7 @@ class AcquireTests(SimqCase):
                          "s = json.load(open(sys.argv[1]))\n"
                          "s['sims'][0].update(holder='agent-b', expires=4102444800)\n"
                          "json.dump(s, open(sys.argv[1], 'w'))\n")
-        result = self.simq('sim', 'acquire', STUB_BOOT_HOOK=f'{sys.executable} {steal} {self.home / "state.json"}')
+        result = self.simq('sim', 'acquire', STUB_BOOT_HOOK=shlex.join([sys.executable, str(steal), str(self.home / 'state.json')]))
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertEqual(result.stdout, '')
         self.assertIn('your lease of simq-1 ended while it booted', result.stderr)
