@@ -13,7 +13,7 @@ Many agents share this computer. `simq` limits how many builds run at the same t
    - Ask the user to link it one time: `mkdir -p ~/.local/bin && ln -sf "<this skill's folder>/bin/simq" ~/.local/bin/simq`. If `~/.local/bin` is not on the `PATH` (`echo $PATH`), use a folder that is, or add `export PATH="$HOME/.local/bin:$PATH"` to the shell profile.
    - Until then, run it by its full path, in place of `simq` in every command below.
    - If it says "permission denied", run `chmod +x "<this skill's folder>/bin/simq"`, or run it as `python3 "<this skill's folder>/bin/simq"`.
-2. Run `simq version`. This skill describes simq 0.1.7. If the installed version is lower, an older install is first on the `PATH`. Tell the user. A git clone install updates with `simq update`.
+2. Run `simq version`. This skill describes simq 0.1.7. If the installed version is lower, an older install is first on the `PATH`. Do not use it. Run the CLI in this skill's folder by its full path, `<this skill's folder>/bin/simq`, in place of `simq` in every command below. Tell the user. A git clone install updates with `simq update`.
 3. Run `simq status`. If it says simq is not set up, ask the user if you can run `simq init` (2 build slots and 3 simulators, which are created on this computer). Run it only when the user agrees.
 
 ## Your agent name (before the first acquire)
@@ -66,19 +66,21 @@ If you skip release, the simulator stays leased until the lease expires. Other a
 
 ## The lease and your UDID
 
-- Run `UDID=$(simq sim acquire)` again before each group of `simctl` commands and after any pause. It renews the lease and prints the UDID you hold now. That can be a different simulator. Always use the newest value. The `you already hold` message is expected when you acquired it yourself.
+- Run `UDID=$(simq sim acquire)` again at the start of each shell block that uses `simctl`, and after any pause. It renews the lease and prints the UDID you hold now. That can be a different simulator. Always use the newest value. If the UDID changed, install your app again on the new simulator. The `you already hold` message is expected when you acquired it yourself.
+- Keep each `simctl` block short. If the commands in one block can take longer than the lease, acquire again between them.
 - `simq sim acquire` and `simq run` extend the lease. `simctl` commands and `simq status` do not.
 - The lease length is the `lease` value in `simq status` (default 30 minutes). After it expires, another agent can get that simulator.
-- If one device command can run longer than the lease, run it as `simq run -- <command>`. That holds the lease until it exits. It uses a build slot.
+- If one device command can run longer than the lease, acquire again in the same block, then run the command as `simq run -- <command>`. `simq run` holds the lease until the command exits, but only if you hold the lease when the command starts. It uses a build slot.
 - The simulator can be already booted and contain apps and data from another agent. Install your app again before you test.
 
 ## What `simq run` does for you
 
 - It waits for a free build slot, then runs the command. It returns the exit code of your command.
-- Do not pass `-destination` or `-parallel-testing-enabled`. simq adds them. This works for `xcodebuild` and `xcrun xcodebuild`.
+- Do not pass `-parallel-testing-enabled`. For a build or test on a simulator, do not pass `-destination`. simq adds them. This works for `xcodebuild` and `xcrun xcodebuild`.
 - It adds `-destination id=<your simulator>` to build, test and analyze actions, only while you hold a simulator. A destination you pass yourself goes around the pool.
+- A build or test that needs no simulator (for example macOS) is the exception. Pass `-destination` yourself, for example `-destination 'platform=macOS'`. If you pass none while you hold a simulator, simq adds your simulator.
 - It adds `-parallel-testing-enabled NO` to `test` and `test-without-building`. Parallel testing clones extra simulators and makes the computer slow.
-- A test with no simulator and no `-destination` stops with an error. Acquire first.
+- A test with no simulator and no `-destination` stops with an error. If the test needs a simulator, acquire first. If it needs none, pass `-destination` yourself.
 
 ## When something fails
 
